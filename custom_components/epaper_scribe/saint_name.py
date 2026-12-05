@@ -664,12 +664,14 @@ def _draw_season_symbol(
             (cx + body_bot_hw, body_bot_y),
             (cx - body_bot_hw, body_bot_y),
         ], fill=background, outline=color)
-        # (2) Flame: 7-point rounded teardrop in warm yellow-orange.
-        # At actual resolution the dithering pipeline converts this to a
-        # red+white mix that reads as a warm flame on the BWR display.
+        # (2) Flame: 7-point rounded teardrop in the panel's red ink.
+        # Must be the exact palette red: the saints panel is written without a
+        # full-canvas dither pass, and the tag maps any off-palette colour to
+        # its nearest ink. Yellow-orange lands nearer white than red, so a
+        # warm flame colour disappears into the background entirely.
         flame_upper_y = flame_tip_y + int(flame_h * 0.22)   # narrow upper shoulder
         flame_mid_y   = flame_tip_y + int(flame_h * 0.55)   # widest point
-        flame_color   = (255, 180, 0)   # yellow-orange → dithers to red+white
+        flame_color   = (255, 0, 0)
         draw.polygon([
             (cx,                            flame_tip_y),
             (cx + flame_hw * 55 // 100,     flame_upper_y),
@@ -905,7 +907,7 @@ def _draw_season_symbol(
         # The outer flame is always drawn red regardless of the color param.
         # The dove (body, wings, beak, halo) uses background (white).
         # All offsets are for the canonical 64×84 slot; sw/sh adapt to other sizes.
-        _flame_red = (210, 0, 0)
+        _flame_red = (255, 0, 0)   # exact palette red; see the Advent flame note
         sw = w / 64; sh = h / 84
         def _p(dx, dy):   # scale offset and return absolute point
             return (int(cx + dx*sw), int(y + dy*sh))
