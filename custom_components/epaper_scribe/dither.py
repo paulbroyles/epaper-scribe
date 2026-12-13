@@ -12,13 +12,25 @@ import os
 from io import BytesIO
 
 from PIL import Image
-from pillow_heif import register_heif_opener
-
-register_heif_opener()
 
 from .const import PALETTES, PALETTE_BWR
 
 _LOGGER = logging.getLogger(__name__)
+
+# pillow-heif is a compiled extension, so its install can fail when no wheel
+# matches the running Python (a Home Assistant upgrade can bump the interpreter
+# under us). Only HEIC/HEIF album art needs it — the calendar panels never do —
+# so a missing wheel degrades image support instead of failing this module's
+# import and taking the whole integration, and both placards, down with it.
+try:
+    from pillow_heif import register_heif_opener
+except ImportError:
+    _LOGGER.warning(
+        "pillow-heif is unavailable; HEIC/HEIF source images cannot be decoded. "
+        "All other rendering is unaffected."
+    )
+else:
+    register_heif_opener()
 
 
 def dither_pil_image(img: "Image.Image", palette_name: str) -> "Image.Image":
