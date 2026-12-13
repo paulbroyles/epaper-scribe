@@ -13,6 +13,13 @@ Versions at the time: epaper_scribe 2.4.1, Home Assistant Core 2026.1.3,
 OpenEPaperLink HA integration 2.8.0, OpenEPaperLink AP firmware (master as of
 this date).
 
+**Follow-up:**
+[2026-12-13 Access Point tradeoffs and delivery verification](2026-12-13-access-point-tradeoffs-and-delivery-verification.md)
+revisits flashing after the upgrade to OpenEPaperLink 4.x. It adds a second
+reason to defer: flashing to ATC firmware would also remove the AP-side
+surfaces that are our only way to verify a delivery landed or that red
+survived the trip.
+
 ## Questions
 
 1. Can red regions get the long, flashing three-color refresh while
