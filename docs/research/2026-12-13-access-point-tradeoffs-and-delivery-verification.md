@@ -4,12 +4,18 @@
 **Status:** Recommendation is to keep the Access Point. Every delivery-
 verification surface we have found is AP-side infrastructure; direct Bluetooth
 would trade an observable failure mode for an unobservable one. No change made
-to the topology. This also records the first hard failure evidence on this
-system.
+to the topology.
+
+This also records the first hard failure evidence on this system, and — after
+an incident was caught live the same evening — identifies the dominant failure
+class as an **AP firmware BLE-task wedge** that is already fixed upstream. See
+[The BLE-task wedge](#the-ble-task-wedge). An AP firmware update is pending as
+a result.
 
 Versions at the time: epaper_scribe 2.4.3, Home Assistant Core 2026.12.2,
 Home Assistant OS 18.4, OpenEPaperLink HA integration 4.0.3, OpenEPaperLink AP
-firmware BLE_ONLY_AP build 2.91 (sha 9dc5767).
+firmware BLE_ONLY_AP build 2.91 (sha 9dc5767) — four releases behind, and the
+wedge below is fixed in 2.96.
 
 Companion to
 [2026-09-16 E-ink refresh behavior and Gicisky custom firmware](2026-09-16-eink-refresh-and-gicisky-firmware.md),
@@ -146,8 +152,10 @@ check, and only the AP's stored payload provides one.
 
 ### 3. Failure forensics
 
-Orphaned `.pending` files are a persistent record of deliveries that were never
-confirmed. See [Failure evidence](#failure-evidence) below.
+Orphaned `.pending` files are a record of deliveries that were never confirmed.
+See [Failure evidence](#failure-evidence) below. The record only survives
+within one reboot cycle: a reboot sweeps them, so the evidence is erased every
+morning at 03:56.
 
 ### 4. Colour conversion and plane selection
 
@@ -175,20 +183,22 @@ changing the pipeline our palette-exactness currently depends on.
 | Payload inspection (colour) | the stored `.raw` | none — no payload copy exists |
 | Failure forensics | countable, per tag, from one HTTP call | none |
 | Colour conversion | AP, with 1BPP/2BPP selection | moves to the HA side |
-| Known defects | AP hangs, needs reboot; nightly restart | #327 red loss, closed unverified |
-| Reversibility | — | flash is irreversible |
+| Known defects | BLE-task wedge on 2.91, fixed in 2.96 with a self-heal; nightly restart | #327 red loss, closed unverified |
+| Reversibility | firmware updates both ways | flash is irreversible |
 
 Direct Bluetooth genuinely wins on delivery confirmation: the tag itself
 advertises an image CRC and the coordinator tracks what it sent, which is a
 stronger signal than anything AP-side and needs no polling. The AP wins on
 everything else.
 
-**The AP is simultaneously our best instrumentation and a leading failure
-source**, which is the real tension — the 14 orphans below are most plausibly
-its own restarts. The resolution still favours keeping it: removing the AP
-would trade a failure mode we can see and count for one we could not observe
-at all, and it would do so on a path whose one open bug is a red bug on our
-palette-exact panel. Keep the AP; make the provider own its liveness.
+**The AP is simultaneously our best instrumentation and our leading failure
+source**, which is the real tension. But the failure source turns out to be a
+known firmware bug four releases behind, fixed upstream with a watchdog, rather
+than anything inherent to the topology — while the instrumentation is inherent
+to it. That asymmetry settles the question: keep the AP, update its firmware,
+and make the provider own its liveness. Removing it would trade a failure mode
+we can see and count for one we could not observe at all, on a path whose one
+open bug is a red bug on our palette-exact panel.
 
 ## Failure evidence
 
@@ -207,21 +217,91 @@ outdated image first is pointless"), and `dequeueAllItems` does the same. A
 shuffle overtaking a queued image cleans up after itself, so an orphan is not a
 superseded upload.
 
-What is left is an upload that was queued and then lost without either delivery
-or dequeue running. The leading explanation is an AP restart with items still
-queued — the nightly 03:56 reboot (new since September, presumably a mitigation
-for the old panic loop), plus unplanned ones. The duplicate fits: the same
-artwork pushed twice, lost twice.
+**Reboots sweep `.pending` files.** Measured across a user-triggered reboot the
+same evening: 15 pending files went to 0, including all 14 above. So a restart
+is the *cleanup*, not the cause — the opposite of what was first assumed here.
 
-Not established: the filenames use `millis() % 1000000`, which resets each
-reboot, so these cannot be dated and may span one day or many. Whether the boot
-path sweeps leftovers has not been checked.
+That re-dates the orphans rather than leaving them undated. A nightly reboot had
+swept the directory at 03:56 that morning, so all 14 accumulated in the roughly
+13.5 hours since, against about 23 uploads logged that day. A failure rate on
+that order is far worse than "14 files of unknown age" suggested.
 
-The raw counts are not rates. The art placard takes roughly 30 uploads a day
-against the 2.9" panel's ~1, so zero orphans on the latter is weak evidence of
-anything. Conversely a single miss on a once-a-day tag leaves a full day of
-wrong content on the wall, which is why it is conspicuous to a human and
-invisible in a success-only log.
+It also explains why this was invisible rather than merely unnoticed: the log
+records only successes **and** the nightly reboot erases the filesystem evidence
+every morning. The failures are only visible by looking between 03:56 and the
+next morning, which is what happened here by chance.
+
+The raw counts are still not rates. The art placard takes roughly 30 uploads a
+day against the 2.9" panel's ~1, so it is simply the only tag with enough push
+volume to usually have something queued when contact drops — which is why all 14
+orphans were on it and none on the calendar panel. Conversely a single miss on a
+once-a-day tag leaves a full day of wrong content on the wall, which is why it is
+conspicuous to a human and invisible in a success-only log.
+
+## The BLE-task wedge
+
+An incident was caught live on 2026-12-13, 17:21–17:43, and its signature
+identifies the dominant failure class.
+
+- The AP was **fully healthy over WiFi**: HTTP 200, accepted uploads, logged
+  every one as `http imageUpload`.
+- It was **deaf to both tags simultaneously**. Both `lastseen` values froze at
+  the same instant, 17:21:39.
+- Good last-contact RSSI and LQI, no reboot, no panic in the log.
+- Every queued delivery stranded as `.pending` — 3 in the 22 minutes observed.
+- Recovery required an AP reboot; the tags re-associated about 40 s later.
+
+Decisively, the calendar tag had `pending = 0` — nothing queued, no single-plane
+payload anywhere near it — and was equally deaf. The fault is therefore neither
+payload-shaped nor tag-specific.
+
+**Probable root cause: AP firmware, and it is already fixed upstream.** The
+2.96 release notes describe this exact fault, verbatim:
+
+> **The BLE task could stop for good** after a failed write or service search,
+> while images kept queueing (#622). Every BLE step now has a timeout, and if
+> the task still hangs for 10 minutes, the AP logs it and reboots.
+
+On a `BLE_ONLY_AP` build the BLE task *is* the tag path, so a wedged task means
+total deafness with the web interface still healthy — exactly the observed
+signature. The absent self-heal explains why the outage ran 22 minutes with no
+recovery; 2.91 has no such watchdog.
+
+The same release fixes two further causes of stranded BLE images:
+
+> BLE images were dropped before they were sent, because the AP also announced
+> them to the 802.15.4 radio, which then timed them out (#622).
+
+> An unreachable display no longer stays pending forever: the upload is given up
+> after 5 tries.
+
+So at least three distinct mechanisms producing orphaned `.pending` files on
+2.91 are addressed in 2.96. The AP is being updated from 2.91 to 3.01
+(2026-11-26, latest), over the air from its own update page. One caveat from the
+2.95 notes: a corrected timezone may need re-selecting, and no release note
+promises other settings survive. 3.00's radio-protocol v2 work targets C6/H2
+hardware and is largely irrelevant to a BLE-only build.
+
+**Do not design the provider assuming the wedge is gone** — but once on 2.96 or
+later, do assume a self-healing AP, which changes the provider's job from
+"detect and reboot" to "detect, and reboot only if the AP's own watchdog has not
+acted within its 10-minute window".
+
+### Detection rule
+
+The two failure classes need different responses, and are cheap to tell apart by
+comparing `lastseen` across all tags:
+
+```
+ALL tags simultaneously stale  ->  AP wedge   ->  reboot the AP
+ONE tag stale                  ->  tag issue  ->  retry that tag
+```
+
+A per-tag retry loop is useless against the wedge: it would have retried into a
+deaf AP for 22 minutes. The "third failure class that no per-tag retry fixes" is
+not an edge case on this system — on the evidence so far it is the main one.
+**AP liveness should therefore be built before per-tag retry**, which inverts
+the natural build order.
 
 ## The `.raw` format, and the colour canary contract
 
@@ -307,9 +387,14 @@ treated as success.
 
 ## Implications for the shared provider
 
-- **Keep the AP, and make AP liveness the provider's job.** It is the third
-  failure class, which no per-tag retry addresses, and it is the one the
-  orphans point at.
+- **Build AP liveness first, before per-tag retry.** The wedge is the dominant
+  failure class on the evidence so far, not a long-tail case, and per-tag retry
+  is inert against it. Distinguish the two by comparing `lastseen` across all
+  tags, per [the detection rule](#detection-rule).
+- **The provider must record what it queued.** It cannot age an orphan from the
+  filesystem: reboots sweep `.pending`, and the filenames use `millis()`, which
+  resets each boot. Delivery state has to be held by the provider, with the AP
+  filesystem as corroboration rather than as the system of record.
 - **One HTTP call gives three primitives.** From `/edit?list=/current/`:
   `.pending` present means not yet confirmed (in flight or stranded); `.raw`
   changed means confirmed, with the payload available to inspect; orphans
@@ -328,24 +413,37 @@ treated as success.
   select Partial every time.
 - **Known outage window.** The AP's nightly 03:56 reboot kills in-flight
   deliveries. Model it as a known outage, not a failure, and do not schedule
-  retries into it.
+  retries into it. Note it plays two roles: it strands whatever is in flight,
+  and it sweeps the evidence of everything stranded since the last one. On
+  2.96+ the self-heal watchdog adds further unscheduled reboots with the same
+  two effects.
 
 ## Open questions
 
-1. Does the boot path sweep leftover `.pending` files, or do they accumulate
-   indefinitely? Settles whether the orphan count is a daily or lifetime
-   figure.
-2. Can orphans be dated? The `millis()`-derived names reset each reboot.
-3. Is the 4.2"'s radio Telink or Realtek? Gates any flashing, and is cheap to
+1. ~~Does the boot path sweep leftover `.pending` files?~~ **Answered: yes.**
+   15 → 0 across a reboot. The orphan count is therefore a figure for the
+   period since the last reboot, not a lifetime total.
+2. ~~Can orphans be dated?~~ **Answered, with a caveat.** Not individually —
+   the `millis()`-derived names reset each boot — but collectively they are
+   bounded by the preceding reboot, which dated the 14 to a single 13.5-hour
+   window.
+3. Does the wedge recur on 3.01? The firmware update is the first test. If it
+   does, the provider's AP liveness work carries the whole load; if it does
+   not, the remaining question is only how often the self-heal watchdog fires.
+4. Is the 4.2"'s radio Telink or Realtek? Gates any flashing, and is cheap to
    answer with a BLE scan.
-4. Does #327 still occur on 4.x? Closed as "should be fixed in v4" with no
+5. Does #327 still occur on 4.x? Closed as "should be fixed in v4" with no
    commit, no PR and no confirmation from the reporter. The post-upgrade art
    delivery carrying red is a negative result on stock firmware, but the bug is
    specific to ATC-flashed tags, so it stays untested where it matters.
-5. Do 1BPP transfers fail systematically? The only duplicated image among the
-   orphans is also the only single-plane one. With n=14 that is likely
-   coincidence, and 1BPP is legitimate, but it is the signature such a fault
-   would leave. One deliberate red-free push to the art placard would settle it.
+6. Do 1BPP transfers fail systematically? **Exonerated as the cause of the 14
+   orphans** — during the live incident the calendar tag was equally deaf with
+   nothing queued at all, so the fault is not payload-shaped. The direct test
+   is still inconclusive: a deliberately red-free push landed as a 15000-byte
+   `.pending`, confirming the payload really was single-plane and the test
+   valid, but the tag had gone silent 42 s *before* the upload arrived, so the
+   payload was never offered, and the recovery reboot then swept it. Needs
+   re-running on a healthy AP.
 
 ## Sources
 
@@ -357,11 +455,16 @@ treated as success.
   `image.py`, `entity.py`, `services.py`, `atc_coordinator.py`, `sensor.py`
 - AP endpoints on this network: `/get_db`, `/tagtypes/<hex>.json`,
   `/edit?list=/current/`, `/edit?download=/current/<name>`, `/sysinfo`
+- [AP firmware 2.96 release notes](https://github.com/OpenEPaperLink/OpenEPaperLink/releases/tag/2.96)
+  (BLE task wedge, the 10-minute self-heal, the 802.15.4 announce bug and the
+  5-try limit, all under issue #622), and
+  [3.01](https://github.com/OpenEPaperLink/OpenEPaperLink/releases/tag/3.01)
 - [Issue #327](https://github.com/OpenEPaperLink/Home_Assistant_Integration/issues/327)
 - [4.0.0 release notes](https://github.com/OpenEPaperLink/Home_Assistant_Integration/releases/tag/4.0.0)
   and 4.0.1 (refresh_type default removed)
 - [atc1441/ATC_GICISKY_ESL](https://github.com/atc1441/ATC_GICISKY_ESL)
 - [Home Assistant community thread on Gicisky BLE ESLs](https://community.home-assistant.io/t/support-for-gicisky-e-ink-ble-esl-labels/778693)
 - Measurements on the live system contributed by a parallel session working on
-  the art placard: upload-to-confirm timing, post-upgrade entity inventory,
-  and the single-plane file sizes.
+  the art placard: upload-to-confirm timing (~30 s against a nominal 60 s
+  check-in), the post-upgrade entity inventory, the single-plane file sizes,
+  the 17:21–17:43 wedge incident, and the reboot-sweep measurement.
