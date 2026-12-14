@@ -77,25 +77,34 @@ Neither the AP nor the integration can tell us.
   "Gicisky BLE EPD BWR 4.2"".
 - OEPL only knows a chip after flashing: `device.chip` comes from
   `py-atc-ble-oepl` and exists solely for ATC entries.
-- The OUI cannot be recovered from the OEPL tag ID. The AP builds that ID from
-  the real BLE MAC plus two display-type bytes (`ble_filter.cpp`, Gicisky
-  branch), but both our IDs carry `FFFF` padding exactly where the leading
-  address octets would sit (`404B·FFFF·94200831`), so the vendor bytes are
-  absent.
+- **There is no OUI to look up.** The OEPL tag ID is a 2-byte display-type
+  prefix followed by the tag's 6-byte BLE address, and the `FFFF` in
+  `404B·FFFF·94200831` is part of the address itself, not padding — an earlier
+  reading of this document had that wrong. HA's `bluetooth.remote_scanners`
+  cache shows the 2.9" advertising from `FF:FF:92:99:33:42` as
+  `NEMR92993342`. The top two bits of the leading octet are set, which makes it
+  a **random static address**, and those are not vendor-derived. A phone scan
+  would return the same `FF:FF` address, so it cannot identify the chip either.
+- **The advertisement's manufacturer payload is display metadata, not
+  silicon.** The 2.9" sends company ID `0x5053` with `33 1e 81 01 40`. Decoding
+  it against `ble_filter.cpp`, which takes `src[6] = manuData[2]` and
+  `src[7] = manuData[6]`, reproduces `giciType` `0x4033` exactly — matching the
+  tag ID prefix, and yielding `availColors = 1` (BWR) and the no-compression
+  flag. Bytes 4–5 are `0x8101` = 33025, matching `get_db`'s `ver` field. So the
+  payload carries panel type and firmware version, with nothing about the radio.
 
-Options, in increasing order of risk:
+Remote avenues are therefore exhausted. What remains:
 
-1. **BLE scan — zero risk.** Read the tag's real 6-byte MAC and look up the
-   OUI; Telink and Realtek hold distinct ranges. The HA host has an adapter
-   (`hci0`, Realtek `0bda:b85b`), so its Bluetooth diagnostics list discovered
-   devices with MACs and manufacturer data. If the host cannot hear the tags
-   from where it sits, scan from a phone beside the placard instead.
-2. **atc1441's Telink web flasher, connect-only.** It identifies the SoC over
-   Bluetooth before writing anything. More decisive, but it opens a connection
-   to the tag.
-3. **Open the case and read the marking.** Definitive, and genuinely risky:
-   community reports say flashing these needs opening and soldering, and would
-   destroy the label in most cases.
+1. **Open the case and read the chip marking.** Now the only way to settle it.
+   Genuinely risky: community reports say flashing these needs opening and
+   soldering, and would destroy the label in most cases.
+2. **atc1441's Telink web flasher, connect-only**, which identifies the SoC
+   over Bluetooth before writing anything — but it must connect to the tag, and
+   the 4.2" is currently out of range of any scanner HA can see.
+
+Given the ATC path is deferred twice over — once for the red-buffer limitation
+and again for the verification surfaces below — this is not worth opening a
+working placard for until something changes.
 
 ## Answer to question 2: four verification surfaces, all AP-side
 
@@ -124,7 +133,37 @@ matters, since `/edit?list=` returns only type, name and size.
 Two conditions: the rename is gated on the AP's `config.preview` option being
 enabled, and skipped for `DATATYPE_FW_UPDATE` and `DATATYPE_NOUPDATE`. If
 preview is ever turned off the signal disappears silently, so a provider
-should assert it is on rather than assume.
+should assert it is on rather than assume. (Checked after the 2.91 → 3.01
+firmware update: both `.raw` files still present at the expected sizes, so
+preview survived it.)
+
+### 1a. The delivered payload's hash, served by the AP
+
+`/get_db?mac=<MAC>` returns a `hash` field holding the **first 8 bytes of the
+MD5 of the delivered payload**, zero-padded to 16. Verified on both tags
+against freshly downloaded `.raw` files on firmware 3.01:
+
+| Tag | `hash` field | `md5(.raw)` |
+|---|---|---|
+| 404BFFFF94200831 | `575954fb7c639b40`… | `575954fb7c639b40`​`1cf64927e05f3584` |
+| 4033FFFF92993342 | `e2f7e9c888a023da`… | `e2f7e9c888a023da`​`4189f916475de692` |
+
+This is the better primitive for delivery confirmation, for three reasons.
+
+1. **It is cheap.** One small JSON response instead of downloading 9–30 KB.
+   Compute the MD5 once at render time and compare 8 bytes. The `.raw`
+   download is then only needed for the colour check, not the delivery check.
+2. **It predicts dedupe instead of being surprised by it.** `prepareDataAvail`
+   does `memcmp(md5bytes, taginfo->md5, 8)` before logging "new image is the
+   same as current image. not updating tag." — the same 8 bytes. So a provider
+   can know in advance that a payload will be skipped, and treat that as
+   success rather than as a delivery that never appeared. This closes the
+   success-versus-silent-failure ambiguity that otherwise makes retries
+   guesswork, and it resolves the "no `.pending` ever appeared" case, where the
+   dedupe happens before the upload is queued at all.
+3. **It is independent of the filename lifecycle**, so the two corroborate each
+   other: the hash says what the tag holds, the filenames say what is in flight
+   or stranded.
 
 ### 2. Payload inspection, which is the only colour check available
 
@@ -134,13 +173,14 @@ against what was rendered. Nothing else in the stack can do this:
 - The image entity's preview is **render-side**. `async_image` returns the
   preview "until the tag reports rendering it, which is what makes a dry run
   visible" (`image.py`), so it shows what we drew, not what was sent.
-- The per-tag image hash is **not readable**. There is no
+- The per-tag image hash is not readable **from Home Assistant**. There is no
   `extra_state_attributes` in `image.py` or `entity.py`; `tag.hash` is internal
   coordinator state. Its *change* is observable, because
   `_handle_coordinator_update` moves `_attr_image_last_updated` when
   `(tag.hash, preview)` changes — but that tuple includes the preview, so the
   timestamp fires twice per delivery and the two edges cannot be told apart
-  from the state alone.
+  from the state alone. **The AP serves the hash directly, however** — see
+  below — so this is a limitation of the integration, not of the system.
 
 This matters specifically because the one unresolved bug on the ATC path,
 [issue #327](https://github.com/OpenEPaperLink/Home_Assistant_Integration/issues/327),
@@ -178,7 +218,7 @@ changing the pipeline our palette-exactness currently depends on.
 
 | | AP + stock firmware | Direct Bluetooth (ATC) |
 |---|---|---|
-| Delivery confirmation | `.pending` → `.raw` rename, on transfer-complete | tag-advertised image CRC, pushed in advertisements |
+| Delivery confirmation | delivered payload's MD5-8 from `/get_db`, plus the `.pending` → `.raw` rename on transfer-complete | tag-advertised image CRC, pushed in advertisements |
 | Loss detection | orphaned `.pending` accumulates | `_async_check_image` fires when the tag blanks |
 | Payload inspection (colour) | the stored `.raw` | none — no payload copy exists |
 | Failure forensics | countable, per tag, from one HTTP call | none |
@@ -395,11 +435,16 @@ treated as success.
   filesystem: reboots sweep `.pending`, and the filenames use `millis()`, which
   resets each boot. Delivery state has to be held by the provider, with the AP
   filesystem as corroboration rather than as the system of record.
-- **One HTTP call gives three primitives.** From `/edit?list=/current/`:
-  `.pending` present means not yet confirmed (in flight or stranded); `.raw`
-  changed means confirmed, with the payload available to inspect; orphans
-  accumulating means deliveries lost, countable per tag. None of it needs an
-  integration API, which is why it survived the 2.8 → 4.x jump untouched.
+- **Confirm delivery by hash, inspect colour by payload.** `/get_db?mac=<MAC>`
+  gives the delivered payload's MD5-8 in one small response; compare it against
+  an MD5 computed at render time. Download the `.raw` only when the colour
+  check is wanted. And `/edit?list=/current/` gives the in-flight picture:
+  `.pending` present means not yet confirmed, orphans accumulating means
+  deliveries lost. None of it needs an integration API, which is why it
+  survived the 2.8 → 4.x jump untouched.
+- **A payload whose hash already matches will be skipped, and that is
+  success.** Checking this before sending avoids both a pointless upload and a
+  retry loop chasing a delivery that was correctly never made.
 - **Payload-opaque interface.** The art placard's unit of delivery is a
   `drawcustom` payload containing a QR code built from a manager URL, with no
   bitmap anywhere, so the interface is `(target, payload, options,
@@ -430,20 +475,29 @@ treated as success.
 3. Does the wedge recur on 3.01? The firmware update is the first test. If it
    does, the provider's AP liveness work carries the whole load; if it does
    not, the remaining question is only how often the self-heal watchdog fires.
-4. Is the 4.2"'s radio Telink or Realtek? Gates any flashing, and is cheap to
-   answer with a BLE scan.
+4. Is the 4.2"'s radio Telink or Realtek? Gates any flashing. **Not remotely
+   answerable**: the tags use random static BLE addresses with no OUI, and the
+   advertisement's manufacturer payload carries only panel type and firmware
+   version. Only opening the case would settle it, which is not worth doing to
+   a working placard while the ATC path stays deferred.
 5. Does #327 still occur on 4.x? Closed as "should be fixed in v4" with no
    commit, no PR and no confirmation from the reporter. The post-upgrade art
    delivery carrying red is a negative result on stock firmware, but the bug is
    specific to ATC-flashed tags, so it stays untested where it matters.
-6. Do 1BPP transfers fail systematically? **Exonerated as the cause of the 14
-   orphans** — during the live incident the calendar tag was equally deaf with
-   nothing queued at all, so the fault is not payload-shaped. The direct test
-   is still inconclusive: a deliberately red-free push landed as a 15000-byte
-   `.pending`, confirming the payload really was single-plane and the test
-   valid, but the tag had gone silent 42 s *before* the upload arrived, so the
-   payload was never offered, and the recovery reboot then swept it. Needs
-   re-running on a healthy AP.
+6. ~~Do 1BPP transfers fail systematically?~~ **Answered: no, tested.** Re-run
+   on 3.01 against the art placard with a black-and-white-only payload: it
+   landed as a 15000-byte `.pending`, was renamed to `.raw` at 15000 B within
+   about 20 s, `pending` went 1 → 0, `updatecount` 1701 → 1702, and the panel
+   showed the test pattern correctly. A single-plane payload transfers exactly
+   as a two-plane one does. The duplicate among the 14 orphans also being the
+   only 1BPP image was coincidence. (The earlier attempt on 2.91 neither
+   cleared nor convicted 1BPP: the tag stopped checking in 42 s before the
+   push, and the recovery reboot swept the pending item.)
+
+   One consequence for the canary: after that test the art tag's live `.raw`
+   was genuinely 15000 bytes, so reading plane 2 unconditionally would have
+   read past the end of real data on a healthy, correct delivery. The length
+   branch is required, not defensive.
 
 ## Sources
 
@@ -453,7 +507,8 @@ treated as success.
   matching, tag ID construction), `web.cpp`
 - OpenEPaperLink HA integration 4.0.3: `config_flow.py`, `update.py`,
   `image.py`, `entity.py`, `services.py`, `atc_coordinator.py`, `sensor.py`
-- AP endpoints on this network: `/get_db`, `/tagtypes/<hex>.json`,
+- AP endpoints on this network: `/get_db` (including its `hash` field),
+  `/tagtypes/<hex>.json`,
   `/edit?list=/current/`, `/edit?download=/current/<name>`, `/sysinfo`
 - [AP firmware 2.96 release notes](https://github.com/OpenEPaperLink/OpenEPaperLink/releases/tag/2.96)
   (BLE task wedge, the 10-minute self-heal, the 802.15.4 announce bug and the
@@ -464,7 +519,10 @@ treated as success.
   and 4.0.1 (refresh_type default removed)
 - [atc1441/ATC_GICISKY_ESL](https://github.com/atc1441/ATC_GICISKY_ESL)
 - [Home Assistant community thread on Gicisky BLE ESLs](https://community.home-assistant.io/t/support-for-gicisky-e-ink-ble-esl-labels/778693)
+- HA's `bluetooth.remote_scanners` cache, for the 2.9" tag's advertised address,
+  name and manufacturer payload
 - Measurements on the live system contributed by a parallel session working on
   the art placard: upload-to-confirm timing (~30 s against a nominal 60 s
   check-in), the post-upgrade entity inventory, the single-plane file sizes,
-  the 17:21–17:43 wedge incident, and the reboot-sweep measurement.
+  the 17:21–17:43 wedge incident, the reboot-sweep measurement, the 1BPP
+  delivery test, and the Bluetooth scanner cache read.
