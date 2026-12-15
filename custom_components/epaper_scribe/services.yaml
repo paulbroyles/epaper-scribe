@@ -1,3 +1,87 @@
+deliver:
+  name: Deliver to a placard
+  description: >
+    Pushes a drawcustom payload to an OpenEPaperLink tag and confirms the panel
+    actually redrew, retrying when it did not. Use this instead of calling
+    open_epaper_link.drawcustom directly: a service call succeeding only means
+    the Access Point accepted the image, not that the tag displayed it.
+    Returns immediately with an acceptance (the retry loop is owned by this
+    integration, so an automation using mode: restart cannot cancel it
+    part-way through); a newer delivery for the same tag supersedes an older
+    one. The outcome is fired as an epaper_scribe_delivery event.
+  fields:
+    device_id:
+      name: Device
+      description: The OpenEPaperLink tag to draw on.
+      required: true
+      selector:
+        device:
+          integration: open_epaper_link
+    payload:
+      name: Payload
+      description: >
+        A drawcustom element list, exactly as open_epaper_link.drawcustom
+        expects it. Forwarded verbatim and never inspected.
+      required: true
+      example: '[{"type": "text", "value": "Hello", "x": 0, "y": 0, "size": 40}]'
+      selector:
+        object:
+    options:
+      name: Drawing options
+      description: >
+        Drawing options forwarded verbatim to drawcustom (background, rotate,
+        refresh_type, dither, ttl). Pass exactly what works with drawcustom
+        today; this integration does not interpret or normalise them, so new
+        OpenEPaperLink options need no change here.
+      example: '{"background": "white", "rotate": 0, "refresh_type": 0}'
+      selector:
+        object:
+    source:
+      name: Source
+      description: >
+        A label for whoever asked for this delivery, used in logs, events and
+        the last-result record. Helps when more than one producer shares a tag.
+      example: frame_art_shuffler
+      selector:
+        text:
+    verify:
+      name: Verify
+      description: >
+        Wait for the tag to report a changed image hash with no work pending —
+        the signature that it really redrew — and retry if it does not.
+      default: true
+      selector:
+        boolean:
+    timeout:
+      name: Verification timeout
+      description: Seconds to wait for one attempt to be confirmed.
+      default: 120
+      selector:
+        number:
+          min: 10
+          max: 900
+          unit_of_measurement: seconds
+    max_attempts:
+      name: Maximum attempts
+      description: >
+        How many times to push before giving up. A wedged Access Point is
+        detected and rebooted before a tag is retried, since no amount of
+        per-tag retrying fixes one.
+      default: 3
+      selector:
+        number:
+          min: 1
+          max: 10
+    wait:
+      name: Wait for the outcome
+      description: >
+        Block until the delivery finishes and return its full result instead of
+        an acceptance. Intended for Developer Tools; leave off in automations,
+        where a long-running action can be cancelled by a later trigger.
+      default: false
+      selector:
+        boolean:
+
 render_now_playing:
   name: Render Now Playing
   description: >

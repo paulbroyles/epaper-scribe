@@ -1,9 +1,16 @@
 """E-Paper Scribe — content provider integration for e-ink displays.
 
-Architecture: content provider, not display controller.
+Architecture: content providers, plus one owner for delivery.
 
-This integration exposes services that generate dithered images and metadata
-on demand. Display layout logic lives entirely in user automations/blueprints.
+Content providers expose services that generate dithered images and metadata
+on demand. Layout stays with whoever produces the content — this integration's
+own panels, or another integration's drawcustom payload.
+
+Delivery is different, and is deliberately centralised in delivery/. Anything
+that pushes to a placard goes through epaper_scribe.deliver, which confirms the
+panel actually redrew, retries when it did not, and checks the Access Point's
+liveness before retrying a tag. That is a job no content provider can do for
+itself, and one that every producer was previously doing by assumption.
 
 Each config entry = one provider instance. Multiple entries supported.
 """
@@ -22,8 +29,10 @@ _COMPONENT_DIR = Path(__file__).parent
 if str(_COMPONENT_DIR) not in sys.path:
     sys.path.insert(0, str(_COMPONENT_DIR))
 
+import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.helpers import config_validation as cv
 
 from .const import (
     CONF_PROVIDER_TYPE,
@@ -33,6 +42,7 @@ from .const import (
     PROVIDER_TODAY_IN_HISTORY,
     PROVIDER_WORD_OF_DAY,
 )
+from .delivery import DeliveryManager, DeliveryRequest, PayloadComposition
 from .providers.now_playing import NowPlayingProvider
 from .providers.saints_day import SaintsDayProvider
 from .providers.today_in_history import TodayInHistoryProvider
@@ -41,6 +51,11 @@ from .providers.word_of_day import WordOfDayProvider
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = ["image", "sensor"]
+
+#: The delivery manager lives beside hass.data[DOMAIN], not inside it: that
+#: dict is iterated as entry_id -> entry_data by every render service, and a
+#: non-entry key in it would break them.
+DATA_DELIVERY = f"{DOMAIN}_delivery"
 
 PROVIDER_REGISTRY = {
     PROVIDER_NOW_PLAYING: NowPlayingProvider,
@@ -96,6 +111,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         hass.data[DOMAIN].pop(entry.entry_id)
+        if not hass.data[DOMAIN]:
+            manager = hass.data.pop(DATA_DELIVERY, None)
+            if manager is not None:
+                await manager.async_shutdown()
     return unload_ok
 
 
@@ -168,6 +187,54 @@ def _register_services(hass: HomeAssistant) -> None:
         _LOGGER.warning("render_today_in_history: no matching Today in History entry found")
         return {}
 
+    DELIVER_SCHEMA = vol.Schema(
+        {
+            vol.Required("device_id"): cv.string,
+            vol.Required("payload"): list,
+            vol.Optional("options", default=dict): dict,
+            vol.Optional("source", default="unknown"): cv.string,
+            vol.Optional("verify", default=True): cv.boolean,
+            vol.Optional("timeout", default=120): vol.All(
+                vol.Coerce(float), vol.Range(min=10, max=900)
+            ),
+            vol.Optional("max_attempts", default=3): vol.All(
+                vol.Coerce(int), vol.Range(min=1, max=10)
+            ),
+            vol.Optional("wait", default=False): cv.boolean,
+        }
+    )
+
+    async def handle_deliver(call: ServiceCall) -> dict[str, Any]:
+        """Push a payload to a tag and see that it landed.
+
+        Returns as soon as the delivery is accepted, not when it completes:
+        the retry loop belongs to the manager, so that an automation using
+        mode: restart cannot cancel it part-way through. Pass wait: true to
+        block for the real outcome, which is what Developer Tools wants.
+        """
+        data = DELIVER_SCHEMA(dict(call.data))
+        manager = _async_delivery_manager(hass)
+        request = DeliveryRequest(
+            device_id=data["device_id"],
+            composition=PayloadComposition(
+                payload=data["payload"], options=data["options"]
+            ),
+            source=data["source"],
+            verify=data["verify"],
+            timeout=data["timeout"],
+            max_attempts=data["max_attempts"],
+        )
+
+        if data["wait"]:
+            return await manager.async_deliver(request)
+        return manager.async_submit(request)
+
+    hass.services.async_register(
+        DOMAIN,
+        "deliver",
+        handle_deliver,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
     hass.services.async_register(
         DOMAIN,
         "render_now_playing",
@@ -192,6 +259,15 @@ def _register_services(hass: HomeAssistant) -> None:
         handle_render_today_in_history,
         supports_response=SupportsResponse.OPTIONAL,
     )
+
+
+def _async_delivery_manager(hass: HomeAssistant) -> DeliveryManager:
+    """The one delivery manager for this Home Assistant instance."""
+    manager = hass.data.get(DATA_DELIVERY)
+    if manager is None:
+        manager = DeliveryManager(hass)
+        hass.data[DATA_DELIVERY] = manager
+    return manager
 
 
 def _push_entity_updates(entities: list) -> None:
