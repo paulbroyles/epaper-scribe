@@ -34,8 +34,10 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from aiohttp import ClientTimeout
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .composition import OEPL_DOMAIN, Composition, TagGeometry
 
@@ -426,7 +428,7 @@ class DeliveryManager:
         self,
         coordinator: Any,
         mac: str,
-        geometry: TagGeometry,
+        geometry: TagGeometry | None,
         intended: Any,
         result: DeliveryResult,
     ) -> None:
@@ -435,32 +437,50 @@ class DeliveryManager:
         A changed hash proves bytes moved, not that they were the right bytes:
         a panel that drew its red elements in black would report a perfectly
         healthy delivery. This is the check that would have caught that.
+
+        The delivered image is read from the Access Point's ``/current``
+        buffer, which holds the rendered planes the panel is showing. The
+        obvious alternative, py-oepl's ``get_image_data``, reads ``/getdata``
+        instead — the *source* file the image was uploaded from — and the AP
+        is told to delete that on delivery (``delete: 1`` in the tag's content
+        config), so it 404s for exactly the deliveries we care about: the
+        successful ones. ``/current`` is also the better source on its own
+        terms, being what the panel shows rather than what was sent.
         """
-        try:
-            from oepl.image import decode_image_pil
-        except ImportError:
-            result.detail["colour_skipped"] = "no_oepl_decoder"
+        if geometry is None:
+            result.detail["colour_skipped"] = "unknown_geometry"
+            return
+
+        host = getattr(coordinator, "host", None)
+        if not host:
+            result.detail["colour_skipped"] = "unknown_ap_host"
             return
 
         try:
-            raw = await coordinator.client.get_image_data(mac)
-            if not raw:
-                result.detail["colour_skipped"] = "no_stored_image"
-                return
-            tag_type = await coordinator.async_tag_type(mac)
-            if tag_type is None:
-                result.detail["colour_skipped"] = "unknown_tag_type"
-                return
-            actual = await self.hass.async_add_executor_job(
-                decode_image_pil, raw, tag_type
-            )
+            session = async_get_clientsession(self.hass)
+            async with session.get(
+                f"http://{host}/current/{mac.upper()}.raw", timeout=ClientTimeout(total=20)
+            ) as response:
+                if response.status != 200:
+                    result.detail["colour_skipped"] = f"raw_http_{response.status}"
+                    return
+                raw = await response.read()
         except Exception as err:  # noqa: BLE001 - never fail a landed delivery
-            result.detail["colour_skipped"] = f"read_failed: {err}"
+            result.detail["colour_skipped"] = f"raw_read_failed: {err}"
             return
 
-        result.delivered_red = _count_red(actual)
-        intended_red = result.intended_red or 0
-        delivered_red = result.delivered_red or 0
+        delivered_red = _count_red_plane(raw, geometry)
+        if delivered_red is None:
+            result.detail["colour_skipped"] = (
+                f"unexpected_raw_size: {len(raw)} for {geometry.buffer_size}"
+            )
+            return
+
+        result.delivered_red = delivered_red
+        intended_red = result.intended_red
+        if intended_red is None:
+            result.detail["colour_skipped"] = "no_intent_to_compare"
+            return
 
         if intended_red == 0:
             result.colour_ok = delivered_red == 0
@@ -570,6 +590,29 @@ class DeliveryManager:
         log = _LOGGER.info if result.delivered else _LOGGER.warning
         log("Delivery %s: %s", result.delivery_id, "  ".join(parts))
         _LOGGER.debug("Delivery detail: %s", result.as_dict())
+
+
+def _count_red_plane(raw: bytes, geometry: TagGeometry) -> int | None:
+    """Red pixels in a delivered buffer, counted from its second plane.
+
+    The format is the one py-oepl's own decoder uses and that was confirmed
+    byte-for-byte against a local render: one bit per pixel, MSB first, the
+    first plane ink and the second plane red.
+
+    The length is checked rather than assumed. A 1bpp payload — which the
+    Access Point produces whenever an image has no red in it — is a *single*
+    plane, so splitting on a fixed offset would read half the ink plane and
+    call it red. That is not hypothetical: it is what an earlier version of
+    this code did, and it reported a plausible-looking number.
+    """
+    expected = geometry.buffer_size
+    if len(raw) != expected:
+        return None
+    if geometry.bpp != 2:
+        # No red plane exists, so no red was delivered.
+        return 0
+    plane = expected // 2
+    return sum(bin(byte).count("1") for byte in raw[plane : plane * 2])
 
 
 def _count_red(image: Any) -> int | None:

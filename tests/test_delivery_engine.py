@@ -26,10 +26,16 @@ core = types.ModuleType("homeassistant.core")
 core.HomeAssistant = object
 helpers = types.ModuleType("homeassistant.helpers")
 devreg = types.ModuleType("homeassistant.helpers.device_registry")
+aiohttp = types.ModuleType("aiohttp")
+aiohttp.ClientTimeout = lambda **kw: None
+aiohttp_client = types.ModuleType("homeassistant.helpers.aiohttp_client")
+aiohttp_client.async_get_clientsession = lambda hass: None
 sys.modules.update({
     "homeassistant": ha, "homeassistant.core": core,
     "homeassistant.helpers": helpers,
     "homeassistant.helpers.device_registry": devreg,
+    "homeassistant.helpers.aiohttp_client": aiohttp_client,
+    "aiohttp": aiohttp,
 })
 
 from delivery import engine as E
@@ -217,6 +223,32 @@ async def main():
     c = FakeCoordinator()
     _, hass = await run("event fired once", c, FakeComposition(), max_attempts=1)
     ok &= len([e for e in hass.events if e[0] == "epaper_scribe_delivery"]) == 1
+
+    # 9. The delivered-buffer maths, against both real tags' geometry and the
+    #    sizes the Access Point actually serves.
+    from delivery.composition import TagGeometry
+
+    art = TagGeometry(width=400, height=300, bpp=2, rotatebuffer=0)      # 4.2"
+    now = TagGeometry(width=296, height=128, bpp=2, rotatebuffer=1)      # 2.9"
+    ok &= art.buffer_size == 30000 and now.buffer_size == 9472
+    print(f"{'buffer sizes 4.2\" / 2.9\"':34s} {art.buffer_size} / {now.buffer_size} "
+          f"(expected 30000 / 9472)")
+
+    plane = art.buffer_size // 2
+    raw = bytes([0xFF] * plane) + bytes([0x0F] * plane)   # 4 red bits per byte
+    counted = E._count_red_plane(raw, art)
+    ok &= counted == plane * 4
+    print(f"{'red counted from second plane':34s} {counted} (expected {plane * 4})")
+
+    # A 1bpp delivery is a single plane: splitting it in half would read the
+    # ink plane and call it red. It must report no red, not half the ink.
+    mono = TagGeometry(width=400, height=300, bpp=1, rotatebuffer=0)
+    ok &= E._count_red_plane(bytes([0xFF] * mono.buffer_size), mono) == 0
+    print(f"{'1bpp single plane -> no red':34s} "
+          f"{E._count_red_plane(bytes([0xFF] * mono.buffer_size), mono)} (expected 0)")
+
+    # An unexpected length is reported rather than guessed at.
+    ok &= E._count_red_plane(b"\x00" * 123, art) is None
 
     print("\nRESULT:", "ALL PASS" if ok else "FAILURES")
     return 0 if ok else 1
