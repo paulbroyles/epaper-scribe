@@ -561,12 +561,13 @@ class DeliveryManager:
         self._in_flight.pop(result.device_id, None)
         self.hass.bus.async_fire(EVENT_DELIVERY, result.as_dict())
 
-        # Logged at INFO, not debug: whether a placard actually updated is
-        # operational information, and there are only a handful of deliveries
-        # a day. The alternative is that the one durable record lives in the
-        # recorder database, which cannot be read without either an API token
-        # or copying the whole of the user's history out -- far too much
-        # apparatus for "did the panel change?".
+        # A delivery that worked is not news. It goes to debug, and the
+        # event carries the full result for anything that wants it. Only a
+        # failure logs at WARNING, so a line in the log keeps meaning that
+        # something needs attention. (An earlier version logged every success
+        # at INFO, which was really a workaround for this session not being
+        # able to read the recorder -- a tooling problem, solved at the
+        # user's expense.)
         parts = [
             f"{'delivered' if result.delivered else 'FAILED'}",
             f"{result.source} -> {result.device_id}",
@@ -587,9 +588,8 @@ class DeliveryManager:
         if result.ap_rebooted:
             parts.append("ap_rebooted=True")
 
-        log = _LOGGER.info if result.delivered else _LOGGER.warning
+        log = _LOGGER.debug if result.delivered else _LOGGER.warning
         log("Delivery %s: %s", result.delivery_id, "  ".join(parts))
-        _LOGGER.debug("Delivery detail: %s", result.as_dict())
 
 
 def _count_red_plane(raw: bytes, geometry: TagGeometry) -> int | None:
