@@ -19,12 +19,9 @@ second, and the notes on BitmapComposition below record what it will need.
 """
 from __future__ import annotations
 
-import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
-
-_LOGGER = logging.getLogger(__name__)
 
 OEPL_DOMAIN = "open_epaper_link"
 
@@ -109,49 +106,33 @@ class PayloadComposition(Composition):
         )
 
     async def async_intended_image(self, hass, geometry: TagGeometry):
-        """Render the same payload with the same renderer OEPL will use.
+        """No intent up front — OpenEPaperLink itself provides it after the push.
 
-        OEPL 4.x renders drawcustom in Home Assistant, via odl-renderer, and
-        uploads a finished bitmap; the Access Point only maps each pixel to
-        the nearest ink. So calling generate_image here on the same payload
-        yields the bitmap OEPL is about to draw — not an approximation of it.
-        Because both sides import the same installed module, intent and actual
-        cannot drift apart as odl-renderer is upgraded.
+        Re-rendering the payload here to predict the bitmap looks attractive and
+        is a trap. OEPL 4.x renders drawcustom in Home Assistant, so the same
+        renderer *is* available, but reproducing its result means reproducing
+        every input that decides a pixel: the canvas swap when rotate is 90 or
+        270, the tag's accent colour, the configured font search directories,
+        the source-permission policy, and the dither mode applied afterwards.
+        Miss the font directories alone and a red title renders in a fallback
+        face, so the red pixel count differs and a healthy delivery looks like a
+        colour regression.
 
-        Returns None rather than raising if odl-renderer is unavailable or its
-        signature has moved: colour checking is an enhancement to delivery
-        verification, never a precondition for it.
+        OEPL already keeps the exact bitmap it drew: it hands the "as displayed"
+        image to the coordinator as a preview, in the panel's own colours, and
+        holds it until the tag reports having redrawn. The engine reads it from
+        there after pushing, which is the one place it is guaranteed to be
+        identical rather than merely equivalent.
+
+        Returning None is therefore correct here, not a gap: it means "ask the
+        Access Point's coordinator, not me". A composition that renders its own
+        bitmap — the adaptive reflow work — returns the image instead, and the
+        engine prefers whatever the composition gives it.
         """
-        try:
-            from odl_renderer import generate_image
-        except ImportError:
-            _LOGGER.debug(
-                "odl-renderer is unavailable; delivering without a colour "
-                "expectation. Arrival is still verified."
-            )
-            return None
-
-        try:
-            return await hass.async_add_executor_job(
-                _render_payload, generate_image, self.payload, self.options, geometry
-            )
-        except Exception as err:  # noqa: BLE001 - never fail a delivery over this
-            _LOGGER.debug("Could not render an intended image: %s", err)
-            return None
+        return None
 
     def describe(self) -> dict[str, Any]:
         return {"kind": self.kind, "elements": len(self.payload)}
-
-
-def _render_payload(generate_image, payload, options, geometry: TagGeometry):
-    """Call odl-renderer in an executor; Pillow work is not async-safe."""
-    return generate_image(
-        payload,
-        width=geometry.width,
-        height=geometry.height,
-        background=options.get("background", "white"),
-        rotate=options.get("rotate", 0),
-    )
 
 
 @dataclass

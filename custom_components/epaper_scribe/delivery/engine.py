@@ -194,8 +194,10 @@ class DeliveryManager:
                 try:
                     # Shielded so that a superseding delivery cancels us
                     # between attempts, never part-way through one.
-                    landed = await asyncio.shield(
-                        self._async_attempt(request, coordinator, mac, result)
+                    landed, intended = await asyncio.shield(
+                        self._async_attempt(
+                            request, coordinator, mac, result, intended
+                        )
                     )
                 except asyncio.CancelledError:
                     result.reason = "superseded"
@@ -253,22 +255,63 @@ class DeliveryManager:
         coordinator: Any,
         mac: str,
         result: DeliveryResult,
-    ) -> bool:
-        """Push once and wait for the tag to report that it redrew."""
+        intended: Any = None,
+    ) -> tuple[bool, Any]:
+        """Push once and wait for the tag to report that it redrew.
+
+        Returns whether it landed, and the intended image — which for a
+        drawcustom payload only becomes available once OpenEPaperLink has
+        rendered it, i.e. after the push.
+        """
         before = self._tag_state(coordinator, mac)
         if result.hash_before is None:
             result.hash_before = before[0]
 
         await request.composition.async_push(self.hass, request.device_id)
 
+        if intended is None:
+            intended = await self._async_capture_intent(coordinator, mac)
+            if intended is not None and result.intended_red is None:
+                result.intended_red = _count_red(intended)
+
         if not request.verify:
             result.reason = "unverified"
-            return True
+            return True, intended
 
         landed = await self._async_await_redraw(
             coordinator, mac, before[0], request.timeout, result
         )
-        return landed
+        return landed, intended
+
+    async def _async_capture_intent(self, coordinator: Any, mac: str) -> Any:
+        """Take the bitmap OpenEPaperLink just rendered, from its preview.
+
+        This is the image OEPL itself drew and is about to send, in the
+        colours the panel will show, so it needs no reconstruction on our
+        part. It is deliberately short-lived: the coordinator drops a preview
+        as soon as the tag reports a changed hash, which is why it is read
+        here, immediately after the push, rather than at verification time.
+
+        None means the window was missed — a delivery that completed before we
+        looked — and costs only the colour check, never the arrival check.
+        """
+        getter = getattr(coordinator, "async_get_preview", None)
+        if getter is None:
+            return None
+        try:
+            png = getter(mac)
+            if not png:
+                return None
+            from io import BytesIO
+
+            from PIL import Image
+
+            return await self.hass.async_add_executor_job(
+                lambda: Image.open(BytesIO(png)).convert("RGB")
+            )
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Could not read the rendered preview for %s: %s", mac, err)
+            return None
 
     async def _async_await_redraw(
         self,
@@ -294,6 +337,7 @@ class DeliveryManager:
             if current_hash and current_hash != baseline_hash and pending == 0:
                 result.hash_after = current_hash
                 result.reason = "hash_changed"
+                result.detail.pop("idle_unchanged", None)
                 return True
 
             if current_hash == baseline_hash and pending == 0:
@@ -375,7 +419,7 @@ class DeliveryManager:
             raw = await coordinator.client.get_image_data(mac)
             if not raw:
                 return
-            tag_type = await coordinator.client.tag(mac).get_type()
+            tag_type = await coordinator.async_tag_type(mac)
             actual = await self.hass.async_add_executor_job(
                 decode_image_pil, raw, tag_type
             )
@@ -448,7 +492,7 @@ class DeliveryManager:
         colour expectation rather than rendering against the wrong size.
         """
         try:
-            tag_type = await coordinator.client.tag(mac).get_type()
+            tag_type = await coordinator.async_tag_type(mac)
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug("Could not read the tag type for %s: %s", mac, err)
             return None
