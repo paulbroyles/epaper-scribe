@@ -1,7 +1,7 @@
 {
   "domain": "epaper_scribe",
   "name": "E-Paper Scribe",
-  "version": "2.5.2",
+  "version": "2.5.3",
   "codeowners": [],
   "config_flow": true,
   "dependencies": [],

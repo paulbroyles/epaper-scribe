@@ -540,7 +540,36 @@ class DeliveryManager:
         self._results[result.device_id] = result
         self._in_flight.pop(result.device_id, None)
         self.hass.bus.async_fire(EVENT_DELIVERY, result.as_dict())
-        _LOGGER.debug("Delivery finished: %s", result.as_dict())
+
+        # Logged at INFO, not debug: whether a placard actually updated is
+        # operational information, and there are only a handful of deliveries
+        # a day. The alternative is that the one durable record lives in the
+        # recorder database, which cannot be read without either an API token
+        # or copying the whole of the user's history out -- far too much
+        # apparatus for "did the panel change?".
+        parts = [
+            f"{'delivered' if result.delivered else 'FAILED'}",
+            f"{result.source} -> {result.device_id}",
+            f"reason={result.reason}",
+            f"attempts={result.attempts}",
+            f"elapsed={result.elapsed}s",
+        ]
+        if result.hash_before or result.hash_after:
+            parts.append(f"hash={result.hash_before}->{result.hash_after}")
+        if result.intended_red is not None or result.delivered_red is not None:
+            parts.append(
+                f"red intended={result.intended_red} "
+                f"delivered={result.delivered_red} ok={result.colour_ok}"
+            )
+        for key in ("intent_skipped", "colour_skipped"):
+            if key in result.detail:
+                parts.append(f"{key}={result.detail[key]}")
+        if result.ap_rebooted:
+            parts.append("ap_rebooted=True")
+
+        log = _LOGGER.info if result.delivered else _LOGGER.warning
+        log("Delivery %s: %s", result.delivery_id, "  ".join(parts))
+        _LOGGER.debug("Delivery detail: %s", result.as_dict())
 
 
 def _count_red(image: Any) -> int | None:
