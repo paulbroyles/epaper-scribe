@@ -270,7 +270,7 @@ class DeliveryManager:
         await request.composition.async_push(self.hass, request.device_id)
 
         if intended is None:
-            intended = await self._async_capture_intent(coordinator, mac)
+            intended = await self._async_capture_intent(coordinator, mac, result)
             if intended is not None and result.intended_red is None:
                 result.intended_red = _count_red(intended)
 
@@ -283,7 +283,9 @@ class DeliveryManager:
         )
         return landed, intended
 
-    async def _async_capture_intent(self, coordinator: Any, mac: str) -> Any:
+    async def _async_capture_intent(
+        self, coordinator: Any, mac: str, result: DeliveryResult
+    ) -> Any:
         """Take the bitmap OpenEPaperLink just rendered, from its preview.
 
         This is the image OEPL itself drew and is about to send, in the
@@ -292,16 +294,40 @@ class DeliveryManager:
         as soon as the tag reports a changed hash, which is why it is read
         here, immediately after the push, rather than at verification time.
 
-        None means the window was missed — a delivery that completed before we
-        looked — and costs only the colour check, never the arrival check.
+        None costs only the colour check, never the arrival check — but it
+        always records *why* in the result's detail. A silent skip here looks
+        exactly like a tag with no red in it, and the first two attempts at
+        this check both failed invisibly for that reason.
         """
-        getter = getattr(coordinator, "async_get_preview", None)
+        # The accessor was renamed after 4.0.3: `preview` there,
+        # `async_get_preview` in later versions. Both are supported so that
+        # upgrading or pinning OpenEPaperLink does not silently disable the
+        # colour check.
+        getter = next(
+            (
+                g
+                for name in ("async_get_preview", "preview")
+                if callable(g := getattr(coordinator, name, None))
+            ),
+            None,
+        )
         if getter is None:
+            result.detail["intent_skipped"] = "no_preview_accessor"
             return None
+
         try:
             png = getter(mac)
-            if not png:
-                return None
+        except Exception as err:  # noqa: BLE001
+            result.detail["intent_skipped"] = f"preview_read_failed: {err}"
+            return None
+
+        if not png:
+            # The usual benign cause: the tag redrew before we looked, so the
+            # coordinator had already dropped the preview.
+            result.detail["intent_skipped"] = "preview_empty"
+            return None
+
+        try:
             from io import BytesIO
 
             from PIL import Image
@@ -310,7 +336,7 @@ class DeliveryManager:
                 lambda: Image.open(BytesIO(png)).convert("RGB")
             )
         except Exception as err:  # noqa: BLE001
-            _LOGGER.debug("Could not read the rendered preview for %s: %s", mac, err)
+            result.detail["intent_skipped"] = f"preview_decode_failed: {err}"
             return None
 
     async def _async_await_redraw(
@@ -413,18 +439,23 @@ class DeliveryManager:
         try:
             from oepl.image import decode_image_pil
         except ImportError:
+            result.detail["colour_skipped"] = "no_oepl_decoder"
             return
 
         try:
             raw = await coordinator.client.get_image_data(mac)
             if not raw:
+                result.detail["colour_skipped"] = "no_stored_image"
                 return
             tag_type = await coordinator.async_tag_type(mac)
+            if tag_type is None:
+                result.detail["colour_skipped"] = "unknown_tag_type"
+                return
             actual = await self.hass.async_add_executor_job(
                 decode_image_pil, raw, tag_type
             )
         except Exception as err:  # noqa: BLE001 - never fail a landed delivery
-            result.detail["colour_check_error"] = str(err)
+            result.detail["colour_skipped"] = f"read_failed: {err}"
             return
 
         result.delivered_red = _count_red(actual)

@@ -193,6 +193,26 @@ async def main():
     res, _ = await run("no preview still delivers", c, FakeComposition(redraw3))
     ok &= res["delivered"] and res["intended_red"] is None
 
+    # 7c. The accessor was renamed after OpenEPaperLink 4.0.3: `preview` there,
+    #     `async_get_preview` later. Both must work, or upgrading or pinning
+    #     OEPL silently disables the colour check -- which is exactly what
+    #     happened on the first two live deliveries.
+    c = FakeCoordinator()
+    c.preview = lambda mac: png
+    def redraw4():
+        c.data[MAC].hash, c.data[MAC].pending = "eeee", 0
+    res, _ = await run("legacy preview accessor (4.0.3)", c, FakeComposition(redraw4))
+    ok &= res["delivered"] and res["intended_red"] == 10
+
+    # 7d. When the intent cannot be read, the result must say why. A silent
+    #     skip is indistinguishable from a panel with no red in it.
+    c = FakeCoordinator()
+    def redraw5():
+        c.data[MAC].hash, c.data[MAC].pending = "ffff", 0
+    res, _ = await run("skip reason recorded", c, FakeComposition(redraw5))
+    ok &= res["detail"].get("intent_skipped") == "no_preview_accessor"
+    print(f"{'  -> intent_skipped':34s} {res['detail'].get('intent_skipped')}")
+
     # 8. Every finished delivery fires exactly one event.
     c = FakeCoordinator()
     _, hass = await run("event fired once", c, FakeComposition(), max_attempts=1)
