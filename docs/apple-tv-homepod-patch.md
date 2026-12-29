@@ -18,7 +18,38 @@ state does not, so:
 The result looks like a broken placard, but every component is behaving as
 designed: Home Assistant genuinely believes nothing is playing.
 
-Upstream issue: <https://github.com/home-assistant/core/issues/157110>
+## Upstream state (checked 2026-12-29)
+
+No official fix is in sight, and the patch is still the practical route.
+
+| | |
+|---|---|
+| [#188282](https://github.com/home-assistant/core/issues/188282) | **Open**, active. The live issue — "reports off and drops all media info while it plays music on its HomePods". Confirms pyatv itself reports `PowerState.Off` and `DeviceState.Playing` *simultaneously*, with title, artist, artwork and an advancing position. The integration throws that away. |
+| [#157110](https://github.com/home-assistant/core/issues/157110) | Closed `not_planned` by the stale bot, 2026-09-25. Cited by older notes; use #188282 instead. |
+| [#189612](https://github.com/home-assistant/core/pull/189612) | This exact fix, as a PR with tests. **Closed unmerged 2026-12-06, labelled `cla-needed`** — the author never signed the contributor agreement. |
+| [#191332](https://github.com/home-assistant/core/pull/191332) | The same fix again, by another author. Open, has tests, but a draft with merge conflicts and untouched since 2026-12-07. |
+| [#195191](https://github.com/home-assistant/core/pull/195191) | A *different* bug worth not confusing with this one: pyatv holding a connection open while playback updates stop, leaving the state frozen. Open draft, merge conflicts. |
+| [#199964](https://github.com/home-assistant/core/issues/199964) | Also separate: the entity flips to `off` when Home Assistant stops or restarts. Opened 2026-12-26. Relevant here because deploying this integration restarts Core. |
+
+The `apple_tv` code owner has not engaged with any of these; commenters note
+that duplicates keep being closed without a code change.
+
+## Does it still work?
+
+Yes, on this exact configuration — but on someone else's testimony, not ours.
+In [#188282](https://github.com/home-assistant/core/issues/188282) a reporter
+with an Apple TV 4K (gen 3) on tvOS 27.3 and Core 2026.12.2 — the same
+hardware and versions as here — applied this reordering as a custom override
+and reported that both players then showed the track as `playing` with no wake
+command, and switched to `paused` while keeping the metadata. A second
+reporter on tvOS 27.4 and Core 2026.12.3 describes the same symptom and notes
+that `media_player.turn_on` is the only workaround without the patch.
+
+That is strong evidence, and it is still second-hand. What *is* verified here
+is narrower: the text below matches Core 2026.12.2 and 2026.12.4 exactly,
+applies cleanly to the real source, leaves valid Python, and is idempotent.
+Whether the placard then follows HomePod playback is unproven until it is
+tried.
 
 ## The cause
 
@@ -97,11 +128,11 @@ Then restart HA Core (Settings → System → Restart).
 
 ## Keeping it working
 
-- The text above matches Core **2026.12.2 and 2026.12.4** exactly (both
-  verified). An earlier version of this patch, written for 2026.1.x, stopped
-  matching because upstream changed `==` to `is` and added a
-  `# type: ignore[unreachable]` comment — the apply step then printed its
-  "Pattern not found" error, which is easy to miss.
+- The text above matches Core **2026.12.2 and 2026.12.4** exactly: it applies
+  to the real source, leaves valid Python and is idempotent. An earlier version
+  of this patch, written for 2026.1.x, stopped matching because upstream
+  changed `==` to `is` and added a `# type: ignore[unreachable]` comment — the
+  apply step then printed its "Pattern not found" error, which is easy to miss.
 - After any Core update, reapply and confirm it printed success. If it reports
   the pattern is missing, fetch
   `homeassistant/components/apple_tv/media_player.py` for the new version and
