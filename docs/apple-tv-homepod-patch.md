@@ -39,7 +39,10 @@ that duplicates keep being closed without a code change.
 In #188282, a reporter with an Apple TV 4K (gen 3) on tvOS 27.3 and Core
 2026.12.2 (the versions here on 2026-12-29) ran the change proposed in that
 issue as a custom override. Both players then showed `playing`, and `paused`
-with the track info kept. HomePod playback has not yet been confirmed here.
+with the track info kept.
+
+Confirmed here on 2026-12-29 with Core 2026.12.4: during HomePod playback both
+players showed `playing` with the track title, and the placard drew it.
 
 **Do not use the first version of this document's patch** (commits 4cfa891 and
 7d538f3). It returned `MediaPlayerState.STANDBY`, which no longer exists, so
