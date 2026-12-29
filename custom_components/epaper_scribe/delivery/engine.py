@@ -604,14 +604,19 @@ def _count_red_plane(raw: bytes, geometry: TagGeometry) -> int | None:
     plane, so splitting on a fixed offset would read half the ink plane and
     call it red. That is not hypothetical: it is what an earlier version of
     this code did, and it reported a plausible-looking number.
+
+    So a two-plane panel legitimately yields either length: both planes, or
+    the ink plane alone, which means no red was delivered.
     """
     expected = geometry.buffer_size
+    plane = expected // 2
+    if geometry.bpp == 2 and len(raw) == plane:
+        return 0
     if len(raw) != expected:
         return None
     if geometry.bpp != 2:
         # No red plane exists, so no red was delivered.
         return 0
-    plane = expected // 2
     return sum(bin(byte).count("1") for byte in raw[plane : plane * 2])
 
 

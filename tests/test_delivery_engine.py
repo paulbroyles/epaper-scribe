@@ -248,6 +248,11 @@ async def main():
           f"{E._count_red_plane(bytes([0xFF] * mono.buffer_size), mono)} (expected 0)")
 
     # An unexpected length is reported rather than guessed at.
+    # The same single plane from a two-plane panel, all ink: still no red.
+    single = E._count_red_plane(bytes([0xFF] * 15000), art)
+    ok &= single == 0
+    print(f"{'2bpp panel, ink plane only':34s} {single} (expected 0)")
+
     ok &= E._count_red_plane(b"\x00" * 123, art) is None
 
     print("\nRESULT:", "ALL PASS" if ok else "FAILURES")
