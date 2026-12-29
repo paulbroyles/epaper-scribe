@@ -148,13 +148,14 @@ action:
           - service: epaper_scribe.render_now_playing
             data: "{{ {'entry_id': np_entry} if np_entry else {} }}"
             response_variable: np_result
-          - service: open_epaper_link.drawcustom
-            target:
-              device_id: !input epaper_device
+          - action: epaper_scribe.deliver
             data:
-              background: white
-              rotate: 0
-              dither: 0
+              device_id: !input epaper_device
+              source: now_playing
+              options:
+                background: white
+                rotate: 0
+                dither: 0
               payload:
                 - type: dlimg
                   url: "/config/www/epaper_scribe/now_playing_artwork_128.png"
@@ -219,13 +220,14 @@ action:
                 sequence:
                   - service: epaper_scribe.render_saints_day
                     data: "{{ {'entry_id': sd_entry} if sd_entry else {} }}"
-                  - service: open_epaper_link.drawcustom
-                    target:
-                      device_id: !input epaper_device
+                  - action: epaper_scribe.deliver
                     data:
-                      background: white
-                      rotate: 0
-                      dither: 0
+                      device_id: !input epaper_device
+                      source: saints_day
+                      options:
+                        background: white
+                        rotate: 0
+                        dither: 0
                       payload:
                         - type: dlimg
                           url: "/config/www/epaper_scribe/saints_day_artwork_128.png"
@@ -241,13 +243,14 @@ action:
                   - service: epaper_scribe.render_word_of_day
                     data: "{{ {'entry_id': wod_entry} if wod_entry else {} }}"
                     response_variable: wod_result
-                  - service: open_epaper_link.drawcustom
-                    target:
-                      device_id: !input epaper_device
+                  - action: epaper_scribe.deliver
                     data:
-                      background: white
-                      rotate: 0
-                      dither: 0
+                      device_id: !input epaper_device
+                      source: word_of_day
+                      options:
+                        background: white
+                        rotate: 0
+                        dither: 0
                       payload:
                         - type: rectangle
                           x_start: 0
@@ -306,13 +309,14 @@ action:
                           - condition: template
                             value_template: "{{ tih_result.has_image | default(false) }}"
                         sequence:
-                          - service: open_epaper_link.drawcustom
-                            target:
-                              device_id: !input epaper_device
+                          - action: epaper_scribe.deliver
                             data:
-                              background: white
-                              rotate: 0
-                              dither: 0
+                              device_id: !input epaper_device
+                              source: today_in_history
+                              options:
+                                background: white
+                                rotate: 0
+                                dither: 0
                               payload:
                                 - type: rectangle
                                   x_start: 0
@@ -361,13 +365,14 @@ action:
                                   max_width: 218
                                   spacing: 3
                     default:
-                      - service: open_epaper_link.drawcustom
-                        target:
-                          device_id: !input epaper_device
+                      - action: epaper_scribe.deliver
                         data:
-                          background: white
-                          rotate: 0
-                          dither: 0
+                          device_id: !input epaper_device
+                          source: today_in_history
+                          options:
+                            background: white
+                            rotate: 0
+                            dither: 0
                           payload:
                             - type: rectangle
                               x_start: 0
